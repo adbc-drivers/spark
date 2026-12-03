@@ -127,6 +127,16 @@ These parameters can be specified in the URI as query parameters, or as connecti
 
   For the Livy backend, whether to delete the session when the connection is closed. Set to `false` to keep a session available after closing the connection.
 
+`spark.livy.fabric.high_concurrency` (query parameter: `livy.fabric.high_concurrency`)
+: **Type**: boolean. **Default**: false.
+
+  For the Livy backend on Microsoft Fabric, use [high-concurrency sessions](https://learn.microsoft.com/en-us/fabric/data-engineering/high-concurrency-livy): each connection acquires its own REPL inside a Spark session shared with other connections that use the same `spark.livy.fabric.session_tag`, instead of starting a session of its own. `spark.livy.session_id` then reports and accepts the high-concurrency session ID, which identifies one REPL.
+
+`spark.livy.fabric.session_tag` (query parameter: `livy.fabric.session_tag`)
+: **Type**: string.
+
+  With `spark.livy.fabric.high_concurrency`, the tag that decides which Spark session a connection shares. Connections with the same tag share one Spark session.
+
 `spark.tls` (query parameter: `tls`)
 : **Type** boolean. **Default**: true for `connect`, false otherwise.
 
@@ -158,6 +168,7 @@ Different backends and cluster configurations have limitations; some limitations
 - Connecting to an Amazon EMR (Serverless) cluster via Livy requires setting the `emr-serverless.session.executionRoleArn` session config option to an appropriate role ARN. This can be set via the ADBC option `spark.opt.emr-serverless.session.executionRoleArn`.
 - By default, the driver will attempt to start a new Livy session, which tends to take some time (~a few minutes), especially when using Amazon EMR. To amortize this time across multiple connections, the option `spark.livy.session_id` can be used to fetch the session ID, and to provide it upon connection, bypassing creating a new session.
 - By default, the driver will close the session when the connection is closed. Setting `spark.livy.release_session` to `false` on connection will avoid this, making it easier to reuse the session.
+- With `spark.livy.fabric.high_concurrency`, closing a connection releases its REPL, and releasing the last REPL lets Fabric end the shared Spark session. To keep it warm for later connections, set `spark.livy.release_session` to `false` and reuse the IDs with `spark.livy.session_id`; Fabric ends the session after its idle timeout.
 
 ### Spark Connect
 

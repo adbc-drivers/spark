@@ -448,6 +448,18 @@ func TestParseLivyOptionsFromUri(t *testing.T) {
 				DeleteSessionOnClose:      true,
 			},
 		},
+		{
+			uri: "spark://localhost:10000?api=livy&livy.session_kind=sql&livy.fabric.high_concurrency=true&livy.fabric.session_tag=dbt-abc",
+			options: livyimpl.ConnectionOpts{
+				SessionKind:               livyimpl.SessionKindSql,
+				AuthType:                  livyimpl.AuthTypeNone,
+				BaseURL:                   "http://localhost:10000",
+				ValidateServerCertificate: true,
+				DeleteSessionOnClose:      true,
+				HighConcurrency:           true,
+				SessionTag:                "dbt-abc",
+			},
+		},
 	} {
 		ctx := context.Background()
 		u, err := url.Parse(tc.uri)
@@ -460,6 +472,21 @@ func TestParseLivyOptionsFromUri(t *testing.T) {
 		require.NoError(t, err, "failed to parse Livy options from URI %s", tc.uri)
 
 		require.Equal(t, tc.options, parsedOptions, "unexpected options for URI %s", tc.uri)
+	}
+}
+
+func TestParseLivyOptionsRejectsInvalidHighConcurrency(t *testing.T) {
+	for _, uri := range []string{
+		"spark://localhost:10000?api=livy&livy.session_kind=sql&livy.fabric.high_concurrency=maybe",
+		"spark://localhost:10000?api=livy&livy.session_kind=sql&livy.fabric.session_tag=dbt-abc",
+	} {
+		u, err := url.Parse(uri)
+		require.NoError(t, err)
+		options := map[string]string{}
+		require.NoError(t, parseOptionsFromUri(u, options))
+
+		_, err = livyOptsFromOptions(context.Background(), options)
+		require.Error(t, err, "expected an error for URI %s", uri)
 	}
 }
 
