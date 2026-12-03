@@ -1,0 +1,141 @@
+# Copyright (c) 2026 ADBC Drivers Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#         http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Build the Python wheel around the native driver, then test the installed
+# wheel, including a query against Spark Connect.
+
+name: Python Test
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "go/**"
+      - "!go/docs/**"
+      - "!go/validation/**"
+      - "python/**"
+      - .github/workflows/python_test.yaml
+  push:
+    branches:
+      - main
+    paths:
+      - "go/**"
+      - "!go/docs/**"
+      - "!go/validation/**"
+      - "python/**"
+      - .github/workflows/python_test.yaml
+
+concurrency:
+  group: ${{ github.repository }}-${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: "Wheel/linux_amd64"
+    runs-on: ubuntu-latest
+    steps:
+      - name: free up disk space
+        run: |
+          # Preinstalled tools use a lot of disk space, free up some space
+          # https://github.com/actions/runner-images/issues/2840
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          cache: true
+          cache-dependency-path: go/go.sum
+          check-latest: true
+          go-version-file: go/go.mod
+
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e  # v0.11.3
+        with:
+          pixi-version: v0.83.0
+          run-install: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          # The oldest version the package supports
+          python-version: "3.11"
+
+      - name: Build Library
+        working-directory: go
+        run: |
+          pixi run make
+
+      - name: Stage Library and Licenses
+        working-directory: go
+        run: |
+          # The steps in python/README.md, except that GOFLAGS makes
+          # go-licenses ignore the vendor/ directory that the CI build creates
+          go install github.com/lidavidm/go-licenses@master
+          rm -rf build/wheel
+          mkdir -p build/wheel/drivers-linux-amd64
+          cp build/libadbc_driver_spark.so build/wheel/drivers-linux-amd64/
+          GOFLAGS=-mod=readonly pixi run adbc-gen-package --name spark \
+              --root "$(pwd)" --manifest-template "$(pwd)/manifest.toml" \
+              -o build/wheel build/wheel/drivers-linux-amd64
+          tar -xzOf build/wheel/spark/*/*.tar.gz LICENSE > ../python/LICENSE.txt
+          tar -xzOf build/wheel/spark/*/*.tar.gz NOTICE > ../python/NOTICE.txt
+          cp build/libadbc_driver_spark.so ../python/adbc_driver_spark/
+
+      - name: Build Wheel
+        working-directory: python
+        run: |
+          python -m pip install build
+          python -m build --wheel
+
+      - name: Install Wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install python/dist/*.whl pytest
+
+      - name: Start Spark Connect
+        working-directory: go
+        run: |
+          if ! docker compose up --detach --wait spark4-connect-server; then
+            echo "Service failed to start"
+            echo "Logs:"
+            docker compose logs spark4-connect-server
+            exit 1
+          fi
+
+      - name: Test Wheel
+        env:
+          ADBC_SPARK_TEST_URI: "spark://localhost:15002?api=connect&auth_type=none&tls=false"
+        run: |
+          # Run outside the checkout, so that the tests import the installed
+          # wheel; no other driver is installed or configured
+          mkdir "$RUNNER_TEMP/tests"
+          cp python/tests/test_package.py "$RUNNER_TEMP/tests/"
+          cd "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -v test_package.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: python-wheel-linux-amd64
+          path: python/dist/*.whl
+          retention-days: 7
