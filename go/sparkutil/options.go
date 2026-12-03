@@ -93,6 +93,14 @@ const (
 
 	OptionLivyReleaseSession = "spark.livy.release_session"
 
+	// OptionLivyFabricHighConcurrency acquires a Microsoft Fabric high-concurrency
+	// session (a REPL in a possibly shared Spark session) instead of creating a session
+	OptionLivyFabricHighConcurrency = "spark.livy.fabric.high_concurrency"
+
+	// OptionLivyFabricSessionTag is the Fabric sessionTag hint for
+	// OptionLivyFabricHighConcurrency; sharing a Spark session is not guaranteed
+	OptionLivyFabricSessionTag = "spark.livy.fabric.session_tag"
+
 	// Basic Authentication Options (when auth_type=basic)
 	// These use the standard ADBC `username` and `password`
 
