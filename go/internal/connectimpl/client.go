@@ -304,7 +304,13 @@ func (c *ConnectClient) executePlan(ctx context.Context, q sparkbase.QueryContex
 // executeSQL runs a query as a single ExecutePlan with a SQL relation root.
 func (c *ConnectClient) executeSQL(ctx context.Context, q sparkbase.QueryContext) (*resultReader, error) {
 	plan := &proto.Plan{OpType: &proto.Plan_Root{Root: &proto.Relation{
-		RelType: &proto.Relation_Sql{Sql: &proto.SQL{Query: q.Query}},
+		RelType: &proto.Relation_Sql{Sql: &proto.SQL{
+			Query: q.Query,
+			// pos_args is deprecated since Spark 4.0 in favor of pos_arguments,
+			// but Spark 3.5 Connect servers only understand pos_args, and only
+			// literals are bound.
+			PosArgs: q.PosArgs, //nolint:staticcheck
+		}},
 	}}}
 	return c.executePlan(ctx, q, plan)
 }
