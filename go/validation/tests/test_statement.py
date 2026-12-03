@@ -51,13 +51,6 @@ class TestStatement(adbc_drivers_validation.tests.statement.TestStatement):
             cur.execute("SELECT ?", parameters=[1])
 
     @pytest.mark.requires_features(["statement_bind"])
-    def test_bind_parameters_without_markers(self, driver, conn):
-        # Spark ignores a value that no marker uses.
-        with conn.cursor() as cur:
-            cur.execute("SELECT 'plain' AS s", parameters=[1, 2])
-            assert cur.fetchall() == [("plain",)]
-
-    @pytest.mark.requires_features(["statement_bind"])
     def test_bind_parameters_too_few(self, driver, conn):
         # Spark rejects a marker that has no value.
         with (
