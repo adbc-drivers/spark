@@ -111,7 +111,7 @@ jobs:
       - name: Install Wheel
         run: |
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install python/dist/*.whl pytest
+          "$RUNNER_TEMP/venv/bin/python" -m pip install "$(ls python/dist/*.whl)[test]"
 
       - name: Start Spark Connect
         working-directory: go

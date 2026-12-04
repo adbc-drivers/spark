@@ -20,3 +20,4 @@ go/validation/pixi.lock
 go/validation/tests/fixtures/add-constant.jar
 go/validation/queries/*/*.json
 go/validation/queries/*/*.sql
+python/adbc_driver_spark/py.typed

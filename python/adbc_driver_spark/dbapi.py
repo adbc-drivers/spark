@@ -14,6 +14,9 @@
 
 """DBAPI 2.0 (PEP 249) interface for the ADBC driver for Apache Spark."""
 
+import typing
+
+import adbc_driver_manager
 import adbc_driver_manager.dbapi
 
 import adbc_driver_spark
@@ -85,6 +88,7 @@ def connect(
     conn_kwargs: dict[str, str] | None = None,
     *,
     autocommit: bool = True,
+    **kwargs: typing.Any,
 ) -> Connection:
     """Connect to Spark with the bundled driver.
 
@@ -98,13 +102,23 @@ def connect(
     conn_kwargs : dict[str, str], optional
         Additional connection options.
     autocommit : bool
-        Whether to enable autocommit. The driver cannot disable it, so it is
-        enabled by default.
+        Whether to enable autocommit. The driver cannot disable it, so False
+        only emits a warning and leaves autocommit enabled.
+    **kwargs
+        Passed to :class:`Connection`, such as ``backend``.
     """
-    return adbc_driver_manager.dbapi.connect(
-        driver=adbc_driver_spark._driver_path(),
-        uri=uri,
-        db_kwargs=db_kwargs,
-        conn_kwargs=conn_kwargs,
-        autocommit=autocommit,
-    )
+    db = None
+    conn = None
+
+    try:
+        db = adbc_driver_spark.connect(uri, db_kwargs=db_kwargs)
+        conn = adbc_driver_manager.AdbcConnection(db, **(conn_kwargs or {}))
+        return Connection(
+            db, conn, conn_kwargs=conn_kwargs, autocommit=autocommit, **kwargs
+        )
+    except Exception:
+        if conn:
+            conn.close()
+        if db:
+            db.close()
+        raise

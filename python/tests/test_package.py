@@ -52,6 +52,7 @@ def test_wheel_contents() -> None:
     assert tags[0].startswith("py3-none-")
     assert tags[0] != "py3-none-any"
 
+    assert "adbc_driver_spark/py.typed" in [str(path) for path in DIST.files]
     assert sorted(DIST.metadata.get_all("License-File")) == [
         "LICENSE.txt",
         "NOTICE.txt",
@@ -74,6 +75,14 @@ def test_connect_loads_bundled_driver() -> None:
         ),
     ):
         adbc_driver_manager.AdbcConnection(db)
+
+
+def test_dbapi_connect_error() -> None:
+    with pytest.raises(
+        adbc_driver_manager.OperationalError,
+        match="Could not open binary thrift client",
+    ):
+        adbc_driver_spark.dbapi.connect("spark://localhost:20000?auth_type=plain")
 
 
 @pytest.mark.skipif(

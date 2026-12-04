@@ -57,6 +57,9 @@ class PlatformWheel(bdist_wheel):
         for path in (library, PROJECT_DIR / "LICENSE.txt", PROJECT_DIR / "NOTICE.txt"):
             if not path.is_file():
                 raise SetupError(f"Stage {path} before building (see README.md)")
+        for path in PACKAGE_DIR.glob("libadbc_driver_spark.*"):
+            if path != library:
+                raise SetupError(f"Remove {path}: it is not for {platform}")
         super().run()
 
 

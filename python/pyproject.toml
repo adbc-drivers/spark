@@ -27,9 +27,13 @@ license = "Apache-2.0"
 license-files = ["LICENSE.txt", "NOTICE.txt"]
 requires-python = ">=3.11"
 dependencies = [
+    # The version this package is tested with
     "adbc-driver-manager>=1.13.0",
-    "pyarrow>=14.0.1",
 ]
+
+[project.optional-dependencies]
+dbapi = ["pandas", "pyarrow>=14.0.1"]
+test = ["pyarrow>=14.0.1", "pytest"]
 
 [tool.setuptools]
 packages = ["adbc_driver_spark"]
@@ -39,4 +43,5 @@ adbc_driver_spark = [
     "libadbc_driver_spark.dll",
     "libadbc_driver_spark.dylib",
     "libadbc_driver_spark.so",
+    "py.typed",
 ]

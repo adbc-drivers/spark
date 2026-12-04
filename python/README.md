@@ -29,7 +29,13 @@ documented way to use the driver. This package is not published yet, so it
 has a static development version (`0.5.0.dev0`); release versions will come
 with publishing.
 
-## Usage
+## Example
+
+Fetching results needs PyArrow, which the `dbapi` extra installs, e.g.
+`pip install "$(ls dist/*.whl)[dbapi]"` after [building](#building) the
+wheel. Without PyArrow, `adbc_driver_spark.dbapi` still imports and runs
+queries, and `cursor.fetch_arrow()` returns an Arrow PyCapsule stream, but
+the other fetch methods raise.
 
 ```python
 import adbc_driver_spark.dbapi
@@ -72,7 +78,9 @@ The staged files are ignored by git. On macOS, use `drivers-macos-arm64` and the
 supports only one architecture:
 `python -m build --wheel -C--build-option=--plat-name=macosx_13_0_arm64`.
 
-To test, install the wheel and run `pytest` on a copy of
+## Testing
+
+Install the wheel with the `test` extra, and run `pytest` on a copy of
 `tests/test_package.py` outside this directory, so that it imports the
 installed package. Set `ADBC_SPARK_TEST_URI` to a URI like the one above to
 also query a server.
