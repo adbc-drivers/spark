@@ -1,0 +1,47 @@
+# Copyright (c) 2026 ADBC Drivers Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#         http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adbc-driver-spark"
+# Nothing is published from this repository yet (see README.md).
+version = "0.5.0.dev0"
+description = "ADBC driver for Apache Spark"
+readme = "README.md"
+license = "Apache-2.0"
+# Staged from the driver package before the build (see README.md).
+license-files = ["LICENSE.txt", "NOTICE.txt"]
+requires-python = ">=3.11"
+dependencies = [
+    # The version this package is tested with
+    "adbc-driver-manager>=1.13.0",
+]
+
+[project.optional-dependencies]
+dbapi = ["pandas", "pyarrow>=14.0.1"]
+test = ["pyarrow>=14.0.1", "pytest"]
+
+[tool.setuptools]
+packages = ["adbc_driver_spark"]
+
+[tool.setuptools.package-data]
+adbc_driver_spark = [
+    "libadbc_driver_spark.dll",
+    "libadbc_driver_spark.dylib",
+    "libadbc_driver_spark.so",
+    "py.typed",
+]
