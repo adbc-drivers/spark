@@ -846,8 +846,8 @@ func (c *livyClient) GetDBSchemasForCatalog(ctx context.Context, catalog string,
 	return sparkbase.DefaultGetDBSchemasForCatalogImpl(c, ctx, catalog, schemaFilter)
 }
 
-func (c *livyClient) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]driverbase.TableInfo, error) {
-	return sparkbase.DefaultGetTablesForDBSchemaImpl(c, ctx, catalog, schema, tableFilter, columnFilter, includeColumns)
+func (c *livyClient) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, tableTypes []string, includeColumns bool) ([]driverbase.TableInfo, error) {
+	return sparkbase.DefaultGetTablesForDBSchemaImpl(c, ctx, catalog, schema, tableFilter, columnFilter, tableTypes, includeColumns)
 }
 
 func (c *livyClient) GetOption(_ context.Context, key string) (string, bool, error) {

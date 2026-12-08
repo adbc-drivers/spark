@@ -561,6 +561,7 @@ func (suite *DriverTests) TestStartupCatalogNonexistent() {
 
 type SparkTestSuite struct {
 	suite.Suite
+
 	uri    string
 	mem    *memory.CheckedAllocator
 	ctx    context.Context

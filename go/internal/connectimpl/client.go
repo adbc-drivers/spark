@@ -80,6 +80,7 @@ const (
 
 type ConnectClient struct {
 	sparkbase.CallHeaders
+
 	conn           *grpc.ClientConn
 	service        proto.SparkConnectServiceClient
 	sessionID      string
@@ -380,8 +381,8 @@ func (c *ConnectClient) GetDBSchemasForCatalog(ctx context.Context, catalog stri
 	return sparkbase.DefaultGetDBSchemasForCatalogImpl(c, ctx, catalog, schemaFilter)
 }
 
-func (c *ConnectClient) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]driverbase.TableInfo, error) {
-	return sparkbase.DefaultGetTablesForDBSchemaImpl(c, ctx, catalog, schema, tableFilter, columnFilter, includeColumns)
+func (c *ConnectClient) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, tableTypes []string, includeColumns bool) ([]driverbase.TableInfo, error) {
+	return sparkbase.DefaultGetTablesForDBSchemaImpl(c, ctx, catalog, schema, tableFilter, columnFilter, tableTypes, includeColumns)
 }
 
 func (c *ConnectClient) GetOption(_ context.Context, key string) (string, bool, error) {

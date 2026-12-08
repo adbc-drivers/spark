@@ -316,7 +316,7 @@ func tablePattern(pattern *string) *hiveserver2.TPatternOrIdentifier {
 	return new(hiveserver2.TPatternOrIdentifier(sent))
 }
 
-func (c *thriftClient) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]driverbase.TableInfo, error) {
+func (c *thriftClient) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, _ []string, includeColumns bool) ([]driverbase.TableInfo, error) {
 	type getObjectsResult struct {
 		tableResp *hiveserver2.TFetchResultsResp
 		colResp   *hiveserver2.TFetchResultsResp
