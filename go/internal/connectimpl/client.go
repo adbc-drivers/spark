@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -91,6 +92,10 @@ type ConnectClient struct {
 	clientType     string
 	headers        metadata.MD
 	releaseSession bool
+
+	// sparkVersion caches the server's Spark version once a lookup succeeds.
+	sparkVersionMu sync.Mutex
+	sparkVersion   string
 }
 
 func (c *ConnectClient) BackendName() string {
@@ -447,6 +452,32 @@ func (c *ConnectClient) UnaryRaw(ctx context.Context, message pb.Message) (pb.Me
 		return nil, NewSparkError(err)
 	}
 	return response, nil
+}
+
+// SparkVersion returns the server's Spark version. The first successful call
+// runs an AnalyzePlan through UnaryRaw and caches the answer for the connection.
+// A failed call isn't cached, so a later call tries again.
+func (c *ConnectClient) SparkVersion(ctx context.Context) (string, error) {
+	c.sparkVersionMu.Lock()
+	defer c.sparkVersionMu.Unlock()
+	if c.sparkVersion != "" {
+		return c.sparkVersion, nil
+	}
+	response, err := c.UnaryRaw(ctx, &proto.AnalyzePlanRequest{
+		ClientType: &c.clientType,
+		Analyze: &proto.AnalyzePlanRequest_SparkVersion_{
+			SparkVersion: &proto.AnalyzePlanRequest_SparkVersion{},
+		},
+	})
+	if err != nil {
+		return "", sparkbase.ErrToAdbcErr(adbc.StatusIO, err, "look up Spark version")
+	}
+	version := response.(*proto.AnalyzePlanResponse).GetSparkVersion().GetVersion()
+	if version == "" {
+		return "", adbc.Error{Msg: "[spark] the server reported an empty Spark version", Code: adbc.StatusIO}
+	}
+	c.sparkVersion = version
+	return version, nil
 }
 
 // AddArtifactsRaw uploads requests once using connection-owned identity.

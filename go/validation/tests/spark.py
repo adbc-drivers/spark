@@ -237,6 +237,14 @@ class Spark43ConnectQuirks(Spark41ConnectQuirks):
         },
     )
 
+    @property
+    def queries_paths(self) -> tuple[Path]:
+        # Spark 4.3 keeps the nanoseconds of a bound TIME, which 4.1 and 4.2 truncate.
+        return (
+            *super().queries_paths,
+            Path(__file__).parent.parent / "queries/spark43-connect",
+        )
+
 
 class Spark41ConnectIcebergQuirks(Spark41ConnectQuirks):
     name = "spark4iceberg"
