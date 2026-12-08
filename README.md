@@ -32,10 +32,16 @@ Driver Manifests, such as [dbc](https://columnar.tech/dbc):
 dbc install spark
 ```
 
-> [!NOTE]
-> Only prerelease versions of the driver are currently available, so you must use `--pre` with dbc 0.2.0 or newer to install the driver.
-
 See [Building](#building) if you would rather build the drivers yourself.
+
+## Usage
+
+See examples for:
+
+- [Go](https://github.com/columnar-tech/adbc-quickstarts/tree/main/go/spark)
+- [Python](https://github.com/columnar-tech/adbc-quickstarts/tree/main/python/spark)
+- [R](https://github.com/columnar-tech/adbc-quickstarts/tree/main/r/spark)
+- [Rust](https://github.com/columnar-tech/adbc-quickstarts/tree/main/rust/spark)
 
 ## Building
 
