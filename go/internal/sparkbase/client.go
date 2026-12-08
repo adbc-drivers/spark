@@ -77,6 +77,9 @@ func singleRowStringQuery(sql string, c SparkClient, ctx context.Context, mem me
 	defer rr.Release()
 
 	if !rr.Next() {
+		if err := rr.Err(); err != nil {
+			return "", err
+		}
 		return "", adbc.Error{
 			Code: adbc.StatusInternal,
 			Msg:  fmt.Sprintf("[spark] `%s` did not return any rows", query.Query),
@@ -230,6 +233,9 @@ func DefaultGetCatalogsImpl(c SparkClient, ctx context.Context, catalogFilter *s
 			}
 		}
 	}
+	if err := rr.Err(); err != nil {
+		return nil, err
+	}
 	return catalogs, nil
 }
 
@@ -260,6 +266,9 @@ func DefaultGetDBSchemasForCatalogImpl(c SparkClient, ctx context.Context, catal
 				schemas = append(schemas, strings.Clone(name))
 			}
 		}
+	}
+	if err := rr.Err(); err != nil {
+		return nil, err
 	}
 	return schemas, nil
 }
@@ -538,6 +547,9 @@ func describeRelation(c SparkClient, ctx context.Context, ref string) ([]driverb
 			}
 			columns = append(columns, col)
 		}
+	}
+	if err := rr.Err(); err != nil {
+		return nil, err
 	}
 	return columns, nil
 }
