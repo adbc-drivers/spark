@@ -271,7 +271,7 @@ const TableTypeTable = "TABLE"
 // TableTypeView is the type of a view and of a temporary view.
 const TableTypeView = "VIEW"
 
-func DefaultGetTablesForDBSchemaImpl(c SparkClient, ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]driverbase.TableInfo, error) {
+func DefaultGetTablesForDBSchemaImpl(c SparkClient, ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, _ []string, includeColumns bool) ([]driverbase.TableInfo, error) {
 	tables, err := listTablesExtended(c, ctx, catalog, schema, tableFilter)
 	if err != nil {
 		return nil, err
