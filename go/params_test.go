@@ -183,6 +183,7 @@ func dictNullArray(t *testing.T) arrow.Array {
 // row holding the first argument's long value, so results can be checked.
 type paramsClient struct {
 	sparkbase.SparkClient
+
 	executions []sparkbase.QueryContext
 }
 
@@ -533,6 +534,7 @@ func checkedInt64Batch(t *testing.T, mem memory.Allocator, rows string) arrow.Re
 // the row's first argument. It builds its results with mem.
 type resultClient struct {
 	sparkbase.SparkClient
+
 	mem    memory.Allocator
 	result func(mem memory.Allocator, arg *connectpb.Expression_Literal) array.RecordReader
 }
