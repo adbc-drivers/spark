@@ -17,9 +17,9 @@ package spark
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
+	"github.com/adbc-drivers/driverbase-go/testutil"
 	connectpb "github.com/adbc-drivers/spark/go/internal/generated"
 	"github.com/adbc-drivers/spark/go/internal/sparkbase"
 	"github.com/apache/arrow-adbc/go/adbc"
@@ -31,10 +31,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// arrayFromJSON is testutil.ArrayFromJSON with the default allocator. The array
+// is released when the test ends, as with the other array helpers here.
 func arrayFromJSON(t *testing.T, dt arrow.DataType, values string) arrow.Array {
 	t.Helper()
-	arr, _, err := array.FromJSON(memory.DefaultAllocator, dt, strings.NewReader(values))
-	require.NoError(t, err)
+	arr := testutil.ArrayFromJSON(t, memory.DefaultAllocator, dt, values)
 	t.Cleanup(arr.Release)
 	return arr
 }
@@ -275,12 +276,12 @@ func TestExecuteQueryBindsPositionalParameters(t *testing.T) {
 	require.True(t, proto.Equal(longLiteral(7), client.executions[0].PosArgs[0]))
 	require.True(t, proto.Equal(longLiteral(8), client.executions[0].PosArgs[1]))
 
-	// The binding survives execution, so the statement can run again.
+	// Executing consumes the binding, so a second execution has no arguments.
+	require.Nil(t, st.params)
 	_, _, err = st.ExecuteQuery(ctx)
 	require.NoError(t, err)
 	require.Len(t, client.executions, 2)
-	require.Len(t, client.executions[1].PosArgs, 2)
-	require.True(t, proto.Equal(longLiteral(7), client.executions[1].PosArgs[0]))
+	require.Empty(t, client.executions[1].PosArgs)
 }
 
 func TestExecuteUpdateBindsPositionalParameters(t *testing.T) {
@@ -343,20 +344,93 @@ func TestExecuteWithNoBoundRowsIsEmpty(t *testing.T) {
 	require.Empty(t, client.executions)
 }
 
-func TestDictionaryValuesBindAsTheirValues(t *testing.T) {
-	dict := array.NewDictionaryBuilder(memory.DefaultAllocator, &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String})
-	defer dict.Release()
-	b := dict.(*array.BinaryDictionaryBuilder)
-	require.NoError(t, b.AppendString("x"))
-	require.NoError(t, b.AppendString("y"))
-	require.NoError(t, b.AppendString("x"))
-	arr := dict.NewArray()
-	t.Cleanup(arr.Release)
-	for row, want := range []string{"x", "y", "x"} {
-		lit, err := columnToLiteral(arr, row)
-		require.NoError(t, err)
-		require.True(t, proto.Equal(&connectpb.Expression_Literal{LiteralType: &connectpb.Expression_Literal_String_{String_: want}}, lit))
+func TestDictionaryColumnsBindAsTheirValues(t *testing.T) {
+	ctx := context.Background()
+	tzUTC := &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}
+	// Each case is a one-value dictionary of the type. Rows 0 and 2 refer to
+	// the value, and row 1 is null.
+	for _, tc := range []struct {
+		name   string
+		values arrow.Array
+	}{
+		{"boolean", arrayFromJSON(t, arrow.FixedWidthTypes.Boolean, `[true]`)},
+		{"int8", arrayFromJSON(t, arrow.PrimitiveTypes.Int8, `[-7]`)},
+		{"int16", arrayFromJSON(t, arrow.PrimitiveTypes.Int16, `[-300]`)},
+		{"int32", arrayFromJSON(t, arrow.PrimitiveTypes.Int32, `[70000]`)},
+		{"int64", arrayFromJSON(t, arrow.PrimitiveTypes.Int64, `[9000000000]`)},
+		{"uint8", arrayFromJSON(t, arrow.PrimitiveTypes.Uint8, `[255]`)},
+		{"uint16", arrayFromJSON(t, arrow.PrimitiveTypes.Uint16, `[65535]`)},
+		{"uint32", arrayFromJSON(t, arrow.PrimitiveTypes.Uint32, `[4294967295]`)},
+		{"uint64", arrayFromJSON(t, arrow.PrimitiveTypes.Uint64, `[9223372036854775807]`)},
+		{"float16", float16Array(t, 1.5)},
+		{"float32", arrayFromJSON(t, arrow.PrimitiveTypes.Float32, `[1.5]`)},
+		{"float64", arrayFromJSON(t, arrow.PrimitiveTypes.Float64, `[2.25]`)},
+		{"string", arrayFromJSON(t, arrow.BinaryTypes.String, `["a+b"]`)},
+		{"large string", arrayFromJSON(t, arrow.BinaryTypes.LargeString, `["x"]`)},
+		{"string view", stringViewArray(t, "view")},
+		{"binary", arrayFromJSON(t, arrow.BinaryTypes.Binary, `["AQI="]`)},
+		{"large binary", arrayFromJSON(t, arrow.BinaryTypes.LargeBinary, `["Aw=="]`)},
+		{"binary view", binaryViewArray(t, []byte{9})},
+		{"fixed size binary", fixedBinaryArray(t, 2, []byte{4, 5})},
+		{"date32", arrayFromJSON(t, arrow.PrimitiveTypes.Date32, `[19000]`)},
+		{"date64", arrayFromJSON(t, arrow.PrimitiveTypes.Date64, `[172800000]`)},
+		{"time32", timeArray(t, arrow.FixedWidthTypes.Time32ms, 1500)},
+		{"time64", timeArray(t, arrow.FixedWidthTypes.Time64us, 7)},
+		{"timestamp with zone", timestampArray(t, tzUTC, 1_500_000_123_456)},
+		{"timestamp without zone", timestampArray(t, &arrow.TimestampType{Unit: arrow.Microsecond}, 42)},
+		{"decimal128", arrayFromJSON(t, &arrow.Decimal128Type{Precision: 10, Scale: 2}, `["123.45"]`)},
+		{"decimal256", arrayFromJSON(t, &arrow.Decimal256Type{Precision: 40, Scale: 3}, `["-0.125"]`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dt := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: tc.values.DataType()}
+			indices := arrayFromJSON(t, arrow.PrimitiveTypes.Int8, `[0, null, 0]`)
+			dict := array.NewDictionaryArray(dt, indices, tc.values)
+			defer dict.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: dt, Nullable: true}}, nil)
+			rec := array.NewRecordBatch(schema, []arrow.Array{dict}, 3)
+			defer rec.Release()
+
+			st, _ := newParamsStatement(t, "SELECT ?")
+			require.NoError(t, st.Bind(ctx, rec))
+			rows, err := st.positionalRows()
+			require.NoError(t, err)
+			require.Len(t, rows, 3)
+
+			value, err := columnToLiteral(tc.values, 0)
+			require.NoError(t, err)
+			null, err := typedNullLiteral(tc.values.DataType())
+			require.NoError(t, err)
+			for row, want := range []*connectpb.Expression_Literal{value, null, value} {
+				require.Len(t, rows[row], 1)
+				require.True(t, proto.Equal(want, rows[row][0]), "row %d: got %v, want %v", row, rows[row][0], want)
+			}
+		})
 	}
+}
+
+func TestFailedExecutionConsumesTheBinding(t *testing.T) {
+	ctx := context.Background()
+	st, client := newParamsStatement(t, "SELECT ?")
+	tooBig := arrayFromJSON(t, arrow.PrimitiveTypes.Uint64, `[9223372036854775808]`)
+	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Uint64, Nullable: true}}, nil)
+	rec := array.NewRecordBatch(schema, []arrow.Array{tooBig}, 1)
+	defer rec.Release()
+	require.NoError(t, st.Bind(ctx, rec))
+
+	_, _, err := st.ExecuteQuery(ctx)
+	requireAdbcCode(t, err, adbc.StatusInvalidArgument)
+	require.Nil(t, st.params)
+	require.Empty(t, client.executions)
+}
+
+func TestNewRowsReaderRejectsNoRows(t *testing.T) {
+	opened := false
+	_, err := newRowsReader(func([]*connectpb.Expression_Literal) (array.RecordReader, error) {
+		opened = true
+		return nil, nil
+	}, nil)
+	requireAdbcCode(t, err, adbc.StatusInternal)
+	require.False(t, opened)
 }
 
 func TestBindStillAcceptsMultipleRowsForIngest(t *testing.T) {
@@ -380,7 +454,8 @@ func TestExecuteBindsStreamedRow(t *testing.T) {
 	_, _, err = st.ExecuteQuery(ctx)
 	require.NoError(t, err)
 	require.Len(t, client.executions, 2)
-	require.True(t, proto.Equal(longLiteral(9), client.executions[1].PosArgs[0]))
+	require.True(t, proto.Equal(longLiteral(9), client.executions[0].PosArgs[0]))
+	require.Empty(t, client.executions[1].PosArgs, "executing consumed the binding")
 }
 
 func timeArray(t *testing.T, dt arrow.DataType, v int64) arrow.Array {
@@ -446,15 +521,12 @@ func float16Array(t *testing.T, value float32) arrow.Array {
 }
 
 // checkedInt64Batch is a one-column int64 record built with mem, with the given
-// JSON values. Its schema has a nullable column, as a bound column does.
-func checkedInt64Batch(t *testing.T, mem memory.Allocator, values string) arrow.RecordBatch {
+// JSON rows, each with a "v" field. Its schema has a nullable column, as a bound column does.
+func checkedInt64Batch(t *testing.T, mem memory.Allocator, rows string) arrow.RecordBatch {
 	t.Helper()
-	col, _, err := array.FromJSON(mem, arrow.PrimitiveTypes.Int64, strings.NewReader(values))
-	require.NoError(t, err)
-	defer col.Release()
 	schema := arrow.NewSchema([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int64, Nullable: true}}, nil)
 	// The caller releases the batch, before its checked allocator is checked.
-	return array.NewRecordBatch(schema, []arrow.Array{col}, int64(col.Len()))
+	return testutil.RecordFromJSON(t, mem, schema, rows)
 }
 
 // resultClient answers each execution with the result that result returns for
@@ -523,8 +595,8 @@ func TestNullParameterOrderKeepsNullableSchema(t *testing.T) {
 		json string
 		want []string
 	}{
-		{"value then null", `[42, null]`, []string{"42", "<nil>"}},
-		{"null then value", `[null, 42]`, []string{"<nil>", "42"}},
+		{"value then null", `[{"v": 42}, {"v": null}]`, []string{"42", "<nil>"}},
+		{"null then value", `[{"v": null}, {"v": 42}]`, []string{"<nil>", "42"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
@@ -566,7 +638,7 @@ func TestLaterRowWithDifferentNameIsRelabelled(t *testing.T) {
 	}
 	st := &statementImpl{cnxn: &connectionImpl{client: &resultClient{mem: mem, result: named}}}
 	require.NoError(t, st.SetSqlQuery(ctx, "SELECT 1 + ?"))
-	bind := checkedInt64Batch(t, mem, `[1, 2, 3]`)
+	bind := checkedInt64Batch(t, mem, `[{"v": 1}, {"v": 2}, {"v": 3}]`)
 	require.NoError(t, st.Bind(ctx, bind))
 
 	rdr, _, err := st.ExecuteQuery(ctx)
@@ -607,7 +679,7 @@ func TestLaterRowWithDifferentTypeFails(t *testing.T) {
 	}
 	st := &statementImpl{cnxn: &connectionImpl{client: &resultClient{mem: mem, result: typeChanges}}}
 	require.NoError(t, st.SetSqlQuery(ctx, "SELECT ? AS v"))
-	bind := checkedInt64Batch(t, mem, `[1, 2]`)
+	bind := checkedInt64Batch(t, mem, `[{"v": 1}, {"v": 2}]`)
 	require.NoError(t, st.Bind(ctx, bind))
 
 	rdr, _, err := st.ExecuteQuery(ctx)
@@ -662,7 +734,7 @@ func TestNestedNullabilityChangeFails(t *testing.T) {
 	}}
 	st := &statementImpl{cnxn: &connectionImpl{client: client}}
 	require.NoError(t, st.SetSqlQuery(context.Background(), "SELECT ? AS v"))
-	bind := checkedInt64Batch(t, mem, `[1, 2]`)
+	bind := checkedInt64Batch(t, mem, `[{"v": 1}, {"v": 2}]`)
 	require.NoError(t, st.Bind(context.Background(), bind))
 
 	rdr, _, err := st.ExecuteQuery(context.Background())
@@ -682,7 +754,7 @@ func TestLaterRowsDontReachTheConnectionsClient(t *testing.T) {
 
 	st := &statementImpl{cnxn: &connectionImpl{client: &resultClient{mem: mem, result: int64Result("v")}}}
 	require.NoError(t, st.SetSqlQuery(ctx, "SELECT ? AS v"))
-	bind := checkedInt64Batch(t, mem, `[1, 2, 3]`)
+	bind := checkedInt64Batch(t, mem, `[{"v": 1}, {"v": 2}, {"v": 3}]`)
 	require.NoError(t, st.Bind(ctx, bind))
 
 	rdr, _, err := st.ExecuteQuery(ctx)

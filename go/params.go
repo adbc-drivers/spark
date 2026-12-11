@@ -34,63 +34,45 @@ import (
 // It returns nil when nothing is bound, so the query runs once with no
 // arguments. A binding with no rows returns an empty, non-nil slice.
 //
-// The bound records are read and then rebound, so the statement can run again
-// with the same binding.
+// Executing consumes the binding: the bound records are read and released, on
+// success and on error, so the statement has no binding afterwards. The literals
+// don't reference the records' buffers.
 func (st *statementImpl) positionalRows() ([][]*connectpb.Expression_Literal, error) {
 	if st.params == nil {
 		return nil, nil
 	}
-
-	records, err := st.rebindParams()
-	if err != nil {
-		return nil, err
-	}
+	params := st.params
+	st.params = nil
+	defer params.Release()
 
 	rows := make([][]*connectpb.Expression_Literal, 0)
-	for _, rec := range records {
-		for row := range int(rec.NumRows()) {
-			literals := make([]*connectpb.Expression_Literal, 0, rec.NumCols())
-			for col := range int(rec.NumCols()) {
-				lit, err := columnToLiteral(rec.Column(col), row)
-				if err != nil {
-					return nil, err
-				}
-				literals = append(literals, lit)
-			}
-			rows = append(rows, literals)
+	for params.Next() {
+		var err error
+		rows, err = appendRowLiterals(rows, params.RecordBatch())
+		if err != nil {
+			return nil, err
 		}
+	}
+	if err := params.Err(); err != nil {
+		return nil, err
 	}
 	return rows, nil
 }
 
-// rebindParams reads every bound record and binds the same records again, so
-// the statement keeps its parameters after they're read. It returns the
-// records. They stay valid for as long as the statement's binding does.
-func (st *statementImpl) rebindParams() ([]arrow.RecordBatch, error) {
-	schema := st.params.Schema()
-	var records []arrow.RecordBatch
-	for st.params.Next() {
-		rec := st.params.RecordBatch()
-		rec.Retain()
-		records = append(records, rec)
-	}
-	readErr := st.params.Err()
-	st.params.Release()
-
-	rebound, err := array.NewRecordReader(schema, records)
-	// The new reader holds its own references, so these are no longer needed.
-	for _, rec := range records {
-		rec.Release()
-	}
-	if readErr != nil || err != nil {
-		st.params = nil
-		if readErr != nil {
-			return nil, readErr
+// appendRowLiterals appends the literals of each row of rec to rows.
+func appendRowLiterals(rows [][]*connectpb.Expression_Literal, rec arrow.RecordBatch) ([][]*connectpb.Expression_Literal, error) {
+	for row := range int(rec.NumRows()) {
+		literals := make([]*connectpb.Expression_Literal, 0, rec.NumCols())
+		for col := range int(rec.NumCols()) {
+			lit, err := columnToLiteral(rec.Column(col), row)
+			if err != nil {
+				return nil, err
+			}
+			literals = append(literals, lit)
 		}
-		return nil, err
+		rows = append(rows, literals)
 	}
-	st.params = rebound
-	return records, nil
+	return rows, nil
 }
 
 // columnToLiteral converts the value at row of an Arrow array into a Spark
@@ -103,7 +85,9 @@ func columnToLiteral(col arrow.Array, row int) (*connectpb.Expression_Literal, e
 	lit := &connectpb.Expression_Literal{}
 	switch arr := col.(type) {
 	case *array.Dictionary:
-		// A dictionary-encoded value binds as the value it refers to.
+		// A dictionary-encoded value binds as the value it refers to. This
+		// doesn't use arrowext.DictDecodeRecordBatch, whose cast has no
+		// kernel for dictionary-encoded booleans.
 		return columnToLiteral(arr.Dictionary(), arr.GetValueIndex(row))
 	case *array.Null:
 		// The null type has no validity bitmap, so IsNull reports false. Every
@@ -186,8 +170,8 @@ func columnToLiteral(col arrow.Array, row int) (*connectpb.Expression_Literal, e
 	case *array.Date32:
 		lit.LiteralType = &connectpb.Expression_Literal_Date{Date: int32(arr.Value(row))}
 	case *array.Date64:
-		// Date64 counts milliseconds since the epoch, and Spark's date literal
-		// counts days. Floor-divide, which drops the time of day.
+		// Date64 counts milliseconds since the epoch in whole days, and Spark's
+		// date literal counts days.
 		const msPerDay = 24 * 60 * 60 * 1000
 		lit.LiteralType = &connectpb.Expression_Literal_Date{Date: int32(int64(arr.Value(row)) / msPerDay)}
 	case *array.Timestamp:
@@ -400,6 +384,9 @@ func formatColumns(s *arrow.Schema) string {
 // every top-level field is nullable, since a later row may hold a null where the
 // first row held a value. A single row keeps its schema as it is.
 func newRowsReader(open func([]*connectpb.Expression_Literal) (array.RecordReader, error), rows [][]*connectpb.Expression_Literal) (array.RecordReader, error) {
+	if len(rows) == 0 {
+		return nil, adbc.Error{Msg: "[spark] no parameter rows to execute", Code: adbc.StatusInternal}
+	}
 	first, err := open(rows[0])
 	if err != nil {
 		return nil, err
