@@ -364,6 +364,23 @@ func livyOptsFromOptions(ctx context.Context, options map[string]string) (livyim
 		livyOpts.DeleteSessionOnClose = true
 	}
 
+	highConcurrency, err := parseBoolOption(sparkutil.OptionLivyFabricHighConcurrency, options, false)
+	if err != nil {
+		return livyOpts, err
+	}
+	livyOpts.HighConcurrency = highConcurrency
+	if sessionTag, ok := options[sparkutil.OptionLivyFabricSessionTag]; ok {
+		delete(options, sparkutil.OptionLivyFabricSessionTag)
+		if !highConcurrency {
+			return livyOpts, adbc.Error{
+				Code: adbc.StatusInvalidArgument,
+				Msg: fmt.Sprintf("[spark] %s requires %s=true",
+					sparkutil.OptionLivyFabricSessionTag, sparkutil.OptionLivyFabricHighConcurrency),
+			}
+		}
+		livyOpts.SessionTag = sessionTag
+	}
+
 	sessionKind, ok := options[sparkutil.OptionLivySessionKind]
 	if !ok {
 		return livyOpts, sparkbase.MissingRequiredOptionErr(sparkutil.OptionLivySessionKind)
