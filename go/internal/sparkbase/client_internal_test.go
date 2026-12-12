@@ -29,6 +29,7 @@ import (
 // batches, and then fails the stream with err, as a dropped connection does.
 type brokenStreamClient struct {
 	SparkClient
+
 	batches int
 	err     error
 }
