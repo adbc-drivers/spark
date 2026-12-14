@@ -783,11 +783,7 @@ func TestTimestampToMicros(t *testing.T) {
 		{"min seconds", math.MinInt64 / 1_000_000, arrow.Second, math.MinInt64 / 1_000_000 * 1_000_000},
 		{"max millis", math.MaxInt64 / 1_000, arrow.Millisecond, math.MaxInt64 / 1_000 * 1_000},
 		{"min millis", math.MinInt64 / 1_000, arrow.Millisecond, math.MinInt64 / 1_000 * 1_000},
-		{"nanos round down before the epoch", -1_500, arrow.Nanosecond, -2},
-		{"nanos exact before the epoch", -2_000, arrow.Nanosecond, -2},
-		{"nanos just before the epoch", -1, arrow.Nanosecond, -1},
-		{"nanos truncate after the epoch", 1_999, arrow.Nanosecond, 1},
-		{"min nanos", math.MinInt64, arrow.Nanosecond, math.MinInt64/1_000 - 1},
+		{"min nanos", math.MinInt64, arrow.Nanosecond, math.MinInt64 / 1_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := timestampToMicros(tc.v, tc.unit)

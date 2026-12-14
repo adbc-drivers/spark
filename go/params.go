@@ -317,9 +317,8 @@ func timeToNanos(v int64, unit arrow.TimeUnit) (int64, int32, error) {
 }
 
 // timestampToMicros converts an Arrow timestamp value to microseconds since the
-// epoch, the unit of Spark Connect timestamp literals. Like Spark, it fails if
-// the value overflows, and rounds nanoseconds down to the microsecond at or
-// before the instant.
+// epoch, the unit of Spark Connect timestamp literals. It fails if the value
+// overflows, and truncates nanoseconds to microseconds.
 func timestampToMicros(v int64, unit arrow.TimeUnit) (int64, error) {
 	switch unit {
 	case arrow.Second:
@@ -329,11 +328,7 @@ func timestampToMicros(v int64, unit arrow.TimeUnit) (int64, error) {
 	case arrow.Microsecond:
 		return v, nil
 	case arrow.Nanosecond:
-		q := v / 1_000
-		if v%1_000 < 0 {
-			q--
-		}
-		return q, nil
+		return v / 1_000, nil
 	default:
 		return 0, adbc.Error{
 			Msg:  fmt.Sprintf("[spark] unsupported timestamp unit %v", unit),
