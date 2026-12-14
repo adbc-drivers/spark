@@ -49,9 +49,9 @@ func (g *closedGuard) GetDBSchemasForCatalog(ctx context.Context, catalog string
 	return g.objects.GetDBSchemasForCatalog(ctx, catalog, schemaFilter)
 }
 
-func (g *closedGuard) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]driverbase.TableInfo, error) {
+func (g *closedGuard) GetTablesForDBSchema(ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, tableTypes []string, includeColumns bool) ([]driverbase.TableInfo, error) {
 	if g.conn.client == nil {
 		return nil, errConnectionClosed
 	}
-	return g.objects.GetTablesForDBSchema(ctx, catalog, schema, tableFilter, columnFilter, includeColumns)
+	return g.objects.GetTablesForDBSchema(ctx, catalog, schema, tableFilter, columnFilter, tableTypes, includeColumns)
 }

@@ -294,6 +294,7 @@ func (a unaryAction) Init(eh driverbase.ErrorHelper) ActionQuery {
 
 type unaryQuery struct {
 	executePlanQuery
+
 	action  unaryAction
 	message pb.Message
 }
@@ -363,6 +364,7 @@ func (addArtifactsAction) Init(eh driverbase.ErrorHelper) ActionQuery {
 
 type addArtifactsQuery struct {
 	executePlanQuery
+
 	input array.RecordReader
 }
 

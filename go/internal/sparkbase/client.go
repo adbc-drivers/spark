@@ -92,6 +92,9 @@ func singleRowStringQuery(sql string, c SparkClient, ctx context.Context, mem me
 	defer rr.Release()
 
 	if !rr.Next() {
+		if err := rr.Err(); err != nil {
+			return "", err
+		}
 		return "", adbc.Error{
 			Code: adbc.StatusInternal,
 			Msg:  fmt.Sprintf("[spark] `%s` did not return any rows", query.Query),
@@ -245,6 +248,9 @@ func DefaultGetCatalogsImpl(c SparkClient, ctx context.Context, catalogFilter *s
 			}
 		}
 	}
+	if err := rr.Err(); err != nil {
+		return nil, err
+	}
 	return catalogs, nil
 }
 
@@ -276,6 +282,9 @@ func DefaultGetDBSchemasForCatalogImpl(c SparkClient, ctx context.Context, catal
 			}
 		}
 	}
+	if err := rr.Err(); err != nil {
+		return nil, err
+	}
 	return schemas, nil
 }
 
@@ -286,7 +295,7 @@ const TableTypeTable = "TABLE"
 // TableTypeView is the type of a view and of a temporary view.
 const TableTypeView = "VIEW"
 
-func DefaultGetTablesForDBSchemaImpl(c SparkClient, ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, includeColumns bool) ([]driverbase.TableInfo, error) {
+func DefaultGetTablesForDBSchemaImpl(c SparkClient, ctx context.Context, catalog string, schema string, tableFilter *string, columnFilter *string, _ []string, includeColumns bool) ([]driverbase.TableInfo, error) {
 	tables, err := listTablesExtended(c, ctx, catalog, schema, tableFilter)
 	if err != nil {
 		return nil, err
@@ -553,6 +562,9 @@ func describeRelation(c SparkClient, ctx context.Context, ref string) ([]driverb
 			}
 			columns = append(columns, col)
 		}
+	}
+	if err := rr.Err(); err != nil {
+		return nil, err
 	}
 	return columns, nil
 }

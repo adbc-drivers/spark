@@ -26,7 +26,37 @@ def pytest_generate_tests(metafunc) -> None:
     return adbc_drivers_validation.tests.connection.generate_tests(quirks, metafunc)
 
 
+skip_slow_emr_column_scan = pytest.mark.skipif(
+    "config.getoption('vendor_version').startswith('emr_')",
+    reason="Broad column metadata scans take about nine minutes each on EMR",
+)
+
+
 class TestConnection(adbc_drivers_validation.tests.connection.TestConnection):
+    @skip_slow_emr_column_scan
+    def test_get_objects_column_filter_column_name(
+        self, conn, driver, get_objects_table
+    ) -> None:
+        super().test_get_objects_column_filter_column_name(
+            conn, driver, get_objects_table
+        )
+
+    @skip_slow_emr_column_scan
+    def test_get_objects_column_filter_schema(
+        self, conn, driver, get_objects_table
+    ) -> None:
+        super().test_get_objects_column_filter_schema(conn, driver, get_objects_table)
+
+    @skip_slow_emr_column_scan
+    def test_get_objects_column_not_exist(
+        self, conn, driver, get_objects_table
+    ) -> None:
+        super().test_get_objects_column_not_exist(conn, driver, get_objects_table)
+
+    @skip_slow_emr_column_scan
+    def test_get_objects_column_present(self, conn, driver, get_objects_table) -> None:
+        super().test_get_objects_column_present(conn, driver, get_objects_table)
+
     def test_get_objects_schema_name_is_not_a_pattern(self, driver, conn) -> None:
         if driver.short_version.startswith("emr-"):
             pytest.skip("EMR tables need an S3 location")

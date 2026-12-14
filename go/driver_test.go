@@ -221,7 +221,7 @@ func (q *SparkQuirks) GetMetadata(code adbc.InfoCode) any {
 	case adbc.InfoDriverVersion:
 		return "(unknown or development build)"
 	case adbc.InfoDriverArrowVersion:
-		return "v18.8.0"
+		return "v18.9.0"
 	case adbc.InfoVendorVersion:
 		return "4.0.5 (HiveServer2+binary)"
 	case adbc.InfoVendorArrowVersion:
@@ -561,6 +561,7 @@ func (suite *DriverTests) TestStartupCatalogNonexistent() {
 
 type SparkTestSuite struct {
 	suite.Suite
+
 	uri    string
 	mem    *memory.CheckedAllocator
 	ctx    context.Context

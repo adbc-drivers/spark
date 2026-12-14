@@ -37,6 +37,7 @@ import (
 
 type statementImpl struct {
 	driverbase.StatementImplBase
+
 	cnxn *connectionImpl
 
 	action      ActionState
