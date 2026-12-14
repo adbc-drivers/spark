@@ -87,11 +87,11 @@ func columnToLiteral(col arrow.Array, row int) (*connectpb.Expression_Literal, e
 	case *array.Dictionary:
 		// A dictionary-encoded value binds as the value it refers to. This
 		// doesn't use arrowext.DictDecodeRecordBatch, whose cast has no
-		// kernel for dictionary-encoded booleans.
+		// kernel for dictionary-encoded booleans
+		// (https://github.com/apache/arrow-go/issues/1789).
 		return columnToLiteral(arr.Dictionary(), arr.GetValueIndex(row))
 	case *array.Null:
-		// The null type has no validity bitmap, so IsNull reports false. Every
-		// value of this type is null.
+		// https://github.com/apache/arrow-go/issues/1788
 		return nullLiteral(), nil
 	case *array.Boolean:
 		lit.LiteralType = &connectpb.Expression_Literal_Boolean{Boolean: arr.Value(row)}
@@ -317,24 +317,40 @@ func timeToNanos(v int64, unit arrow.TimeUnit) (int64, int32, error) {
 }
 
 // timestampToMicros converts an Arrow timestamp value to microseconds since the
-// epoch, the unit of Spark Connect timestamp literals. Nanoseconds are
-// truncated to microseconds, as Spark stores them.
+// epoch, the unit of Spark Connect timestamp literals. Like Spark, it fails if
+// the value overflows, and rounds nanoseconds down to the microsecond at or
+// before the instant.
 func timestampToMicros(v int64, unit arrow.TimeUnit) (int64, error) {
 	switch unit {
 	case arrow.Second:
-		return v * 1_000_000, nil
+		return scaleToMicros(v, 1_000_000)
 	case arrow.Millisecond:
-		return v * 1_000, nil
+		return scaleToMicros(v, 1_000)
 	case arrow.Microsecond:
 		return v, nil
 	case arrow.Nanosecond:
-		return v / 1_000, nil
+		q := v / 1_000
+		if v%1_000 < 0 {
+			q--
+		}
+		return q, nil
 	default:
 		return 0, adbc.Error{
 			Msg:  fmt.Sprintf("[spark] unsupported timestamp unit %v", unit),
 			Code: adbc.StatusNotImplemented,
 		}
 	}
+}
+
+// scaleToMicros multiplies v by factor, failing if the result overflows int64.
+func scaleToMicros(v, factor int64) (int64, error) {
+	if v > math.MaxInt64/factor || v < math.MinInt64/factor {
+		return 0, adbc.Error{
+			Msg:  fmt.Sprintf("[spark] timestamp parameter %d overflows microseconds since the epoch", v),
+			Code: adbc.StatusInvalidArgument,
+		}
+	}
+	return v * factor, nil
 }
 
 // sameColumnTypes reports whether two result schemas have the same number of
