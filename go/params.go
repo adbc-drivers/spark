@@ -16,8 +16,11 @@ package spark
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -37,10 +40,11 @@ import (
 // Executing consumes the binding: the bound records are read and released, on
 // success and on error, so the statement has no binding afterwards. The literals
 // don't reference the records' buffers.
-func (st *statementImpl) positionalRows() ([][]*connectpb.Expression_Literal, error) {
+func (st *statementImpl) positionalRows(ctx context.Context) ([][]*connectpb.Expression_Literal, error) {
 	if st.params == nil {
 		return nil, nil
 	}
+	fullNanos := st.fullTimeNanos(ctx)
 	params := st.params
 	st.params = nil
 	defer params.Release()
@@ -48,7 +52,7 @@ func (st *statementImpl) positionalRows() ([][]*connectpb.Expression_Literal, er
 	rows := make([][]*connectpb.Expression_Literal, 0)
 	for params.Next() {
 		var err error
-		rows, err = appendRowLiterals(rows, params.RecordBatch())
+		rows, err = appendRowLiterals(rows, params.RecordBatch(), fullNanos)
 		if err != nil {
 			return nil, err
 		}
@@ -60,11 +64,11 @@ func (st *statementImpl) positionalRows() ([][]*connectpb.Expression_Literal, er
 }
 
 // appendRowLiterals appends the literals of each row of rec to rows.
-func appendRowLiterals(rows [][]*connectpb.Expression_Literal, rec arrow.RecordBatch) ([][]*connectpb.Expression_Literal, error) {
+func appendRowLiterals(rows [][]*connectpb.Expression_Literal, rec arrow.RecordBatch, fullNanos bool) ([][]*connectpb.Expression_Literal, error) {
 	for row := range int(rec.NumRows()) {
 		literals := make([]*connectpb.Expression_Literal, 0, rec.NumCols())
 		for col := range int(rec.NumCols()) {
-			lit, err := columnToLiteral(rec.Column(col), row)
+			lit, err := columnToLiteral(rec.Column(col), row, fullNanos)
 			if err != nil {
 				return nil, err
 			}
@@ -75,11 +79,64 @@ func appendRowLiterals(rows [][]*connectpb.Expression_Literal, rec arrow.RecordB
 	return rows, nil
 }
 
+// sparkVersionPattern matches the major and minor version at the start of a
+// Spark version, such as "4.3.0 0123abcd", as SELECT version() reports it.
+var sparkVersionPattern = regexp.MustCompile(`^(\d+)\.(\d+)`)
+
+// keepsNanosecondTime reports whether a server with this Spark version keeps the
+// nanoseconds of a TIME, which Spark 4.3 and later do. A version that doesn't
+// parse reports false.
+func keepsNanosecondTime(version string) bool {
+	m := sparkVersionPattern.FindStringSubmatch(version)
+	if m == nil {
+		return false
+	}
+	major, errMajor := strconv.Atoi(m[1])
+	minor, errMinor := strconv.Atoi(m[2])
+	if errMajor != nil || errMinor != nil {
+		return false
+	}
+	return major > 4 || (major == 4 && minor >= 3)
+}
+
+// hasTimeColumn reports whether a field of the schema is a TIME, dictionary
+// encoded or not.
+func hasTimeColumn(schema *arrow.Schema) bool {
+	for _, field := range schema.Fields() {
+		dt := field.Type
+		if dict, ok := dt.(*arrow.DictionaryType); ok {
+			dt = dict.ValueType
+		}
+		switch dt.(type) {
+		case *arrow.Time32Type, *arrow.Time64Type:
+			return true
+		}
+	}
+	return false
+}
+
+// fullTimeNanos reports whether the bound TIME values keep their nanoseconds.
+// Only a binding with a TIME column looks up the server version, the one
+// GetInfo reports, and the connection keeps it. If the lookup fails or the
+// version doesn't parse, the values keep microseconds, as before.
+func (st *statementImpl) fullTimeNanos(ctx context.Context) bool {
+	if !hasTimeColumn(st.params.Schema()) {
+		return false
+	}
+	version, err := st.cnxn.getVendorVersion(ctx)
+	if err != nil {
+		st.cnxn.Logger.DebugContext(ctx, "[spark] binding TIME values as microseconds; the Spark version lookup failed", "err", err)
+		return false
+	}
+	return keepsNanosecondTime(version)
+}
+
 // columnToLiteral converts the value at row of an Arrow array into a Spark
-// Connect SQL literal. Unsupported Arrow types return StatusNotImplemented.
-func columnToLiteral(col arrow.Array, row int) (*connectpb.Expression_Literal, error) {
+// Connect SQL literal. fullNanos keeps the nanoseconds of a TIME, which needs
+// Spark 4.3 or later. Unsupported Arrow types return StatusNotImplemented.
+func columnToLiteral(col arrow.Array, row int, fullNanos bool) (*connectpb.Expression_Literal, error) {
 	if col.IsNull(row) {
-		return typedNullLiteral(col.DataType())
+		return typedNullLiteral(col.DataType(), fullNanos)
 	}
 
 	lit := &connectpb.Expression_Literal{}
@@ -89,7 +146,7 @@ func columnToLiteral(col arrow.Array, row int) (*connectpb.Expression_Literal, e
 		// doesn't use arrowext.DictDecodeRecordBatch, whose cast has no
 		// kernel for dictionary-encoded booleans
 		// (https://github.com/apache/arrow-go/issues/1789).
-		return columnToLiteral(arr.Dictionary(), arr.GetValueIndex(row))
+		return columnToLiteral(arr.Dictionary(), arr.GetValueIndex(row), fullNanos)
 	case *array.Null:
 		// https://github.com/apache/arrow-go/issues/1788
 		return nullLiteral(), nil
@@ -146,7 +203,7 @@ func columnToLiteral(col arrow.Array, row int) (*connectpb.Expression_Literal, e
 		if !ok {
 			return nil, adbc.Error{Msg: "[spark] time column has no Time32Type", Code: adbc.StatusInternal}
 		}
-		nanos, precision, err := timeToNanos(int64(arr.Value(row)), tt.Unit)
+		nanos, precision, err := timeToNanos(int64(arr.Value(row)), tt.Unit, fullNanos)
 		if err != nil {
 			return nil, err
 		}
@@ -159,7 +216,7 @@ func columnToLiteral(col arrow.Array, row int) (*connectpb.Expression_Literal, e
 		if !ok {
 			return nil, adbc.Error{Msg: "[spark] time column has no Time64Type", Code: adbc.StatusInternal}
 		}
-		nanos, precision, err := timeToNanos(int64(arr.Value(row)), tt.Unit)
+		nanos, precision, err := timeToNanos(int64(arr.Value(row)), tt.Unit, fullNanos)
 		if err != nil {
 			return nil, err
 		}
@@ -227,11 +284,11 @@ func nullLiteral() *connectpb.Expression_Literal {
 // typedNullLiteral returns a null of the Spark type that the Arrow type maps to,
 // so every row of a column has the same type, including the null rows. A null
 // of the Arrow null type stays untyped.
-func typedNullLiteral(dt arrow.DataType) (*connectpb.Expression_Literal, error) {
+func typedNullLiteral(dt arrow.DataType, fullNanos bool) (*connectpb.Expression_Literal, error) {
 	if dt.ID() == arrow.NULL {
 		return nullLiteral(), nil
 	}
-	sparkType, err := sparkDataType(dt)
+	sparkType, err := sparkDataType(dt, fullNanos)
 	if err != nil {
 		return nil, err
 	}
@@ -239,8 +296,9 @@ func typedNullLiteral(dt arrow.DataType) (*connectpb.Expression_Literal, error) 
 }
 
 // sparkDataType maps an Arrow type to the Spark type of the literal columnToLiteral
-// makes for its values.
-func sparkDataType(dt arrow.DataType) (*connectpb.DataType, error) {
+// makes for its values. fullNanos must match the one the values were made with,
+// since it sets the precision of a TIME.
+func sparkDataType(dt arrow.DataType, fullNanos bool) (*connectpb.DataType, error) {
 	switch t := dt.(type) {
 	case *arrow.BooleanType:
 		return &connectpb.DataType{Kind: &connectpb.DataType_Boolean_{Boolean: &connectpb.DataType_Boolean{}}}, nil
@@ -274,19 +332,19 @@ func sparkDataType(dt arrow.DataType) (*connectpb.DataType, error) {
 		prec, scale := t.Precision, t.Scale
 		return &connectpb.DataType{Kind: &connectpb.DataType_Decimal_{Decimal: &connectpb.DataType_Decimal{Precision: &prec, Scale: &scale}}}, nil
 	case *arrow.Time32Type:
-		_, precision, err := timeToNanos(0, t.Unit)
+		_, precision, err := timeToNanos(0, t.Unit, fullNanos)
 		if err != nil {
 			return nil, err
 		}
 		return &connectpb.DataType{Kind: &connectpb.DataType_Time_{Time: &connectpb.DataType_Time{Precision: &precision}}}, nil
 	case *arrow.Time64Type:
-		_, precision, err := timeToNanos(0, t.Unit)
+		_, precision, err := timeToNanos(0, t.Unit, fullNanos)
 		if err != nil {
 			return nil, err
 		}
 		return &connectpb.DataType{Kind: &connectpb.DataType_Time_{Time: &connectpb.DataType_Time{Precision: &precision}}}, nil
 	case *arrow.DictionaryType:
-		return sparkDataType(t.ValueType)
+		return sparkDataType(t.ValueType, fullNanos)
 	}
 	return nil, adbc.Error{
 		Msg:  fmt.Sprintf("[spark] cannot bind null parameter of Arrow type %s", dt),
@@ -297,8 +355,9 @@ func sparkDataType(dt arrow.DataType) (*connectpb.DataType, error) {
 // timeToNanos converts an Arrow time value to nanoseconds since midnight, and
 // gives the precision Spark stores it with. Before 4.3, Spark's TIME keeps
 // microseconds at most, so nanoseconds are truncated to microseconds, as
-// timestamps are.
-func timeToNanos(v int64, unit arrow.TimeUnit) (int64, int32, error) {
+// timestamps are. With fullNanos, which Spark 4.3 and later take, nanoseconds
+// are kept at precision 9.
+func timeToNanos(v int64, unit arrow.TimeUnit, fullNanos bool) (int64, int32, error) {
 	switch unit {
 	case arrow.Second:
 		return v * 1_000_000_000, 0, nil
@@ -307,6 +366,9 @@ func timeToNanos(v int64, unit arrow.TimeUnit) (int64, int32, error) {
 	case arrow.Microsecond:
 		return v * 1_000, 6, nil
 	case arrow.Nanosecond:
+		if fullNanos {
+			return v, 9, nil
+		}
 		return v / 1_000 * 1_000, 6, nil
 	default:
 		return 0, 0, adbc.Error{

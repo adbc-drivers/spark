@@ -83,7 +83,7 @@ func TestColumnToLiteral(t *testing.T) {
 		{"decimal256", arrayFromJSON(t, &arrow.Decimal256Type{Precision: 40, Scale: 3}, `["-0.125"]`), decimalLiteral("-0.125", 40, 3)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lit, err := columnToLiteral(tc.arr, 0)
+			lit, err := columnToLiteral(tc.arr, 0, false)
 			require.NoError(t, err)
 			require.True(t, proto.Equal(tc.want, lit), "got %v, want %v", lit, tc.want)
 		})
@@ -111,16 +111,16 @@ func decimalLiteral(value string, precision, scale int32) *connectpb.Expression_
 func TestColumnToLiteralNullAndErrors(t *testing.T) {
 	// A null of a typed column binds as a null of the column's type, so
 	// every row of the column has the same type.
-	lit, err := columnToLiteral(arrayFromJSON(t, arrow.PrimitiveTypes.Int64, `[null]`), 0)
+	lit, err := columnToLiteral(arrayFromJSON(t, arrow.PrimitiveTypes.Int64, `[null]`), 0, false)
 	require.NoError(t, err)
 	require.True(t, proto.Equal(typedNullOf(&connectpb.DataType{Kind: &connectpb.DataType_Long_{Long: &connectpb.DataType_Long{}}}), lit))
 
 	// A uint64 above the signed maximum is rejected, not wrapped.
-	_, err = columnToLiteral(arrayFromJSON(t, arrow.PrimitiveTypes.Uint64, `[9223372036854775808]`), 0)
+	_, err = columnToLiteral(arrayFromJSON(t, arrow.PrimitiveTypes.Uint64, `[9223372036854775808]`), 0, false)
 	requireAdbcCode(t, err, adbc.StatusInvalidArgument)
 
 	// Types outside the supported set are rejected.
-	_, err = columnToLiteral(arrayFromJSON(t, arrow.ListOf(arrow.PrimitiveTypes.Int64), `[[1]]`), 0)
+	_, err = columnToLiteral(arrayFromJSON(t, arrow.ListOf(arrow.PrimitiveTypes.Int64), `[[1]]`), 0, false)
 	requireAdbcCode(t, err, adbc.StatusNotImplemented)
 }
 
@@ -161,7 +161,7 @@ func TestTypedNullLiterals(t *testing.T) {
 		{"dictionary", dictNullArray(t), &connectpb.DataType{Kind: &connectpb.DataType_String_{String_: &connectpb.DataType_String{}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lit, err := columnToLiteral(tc.arr, 0)
+			lit, err := columnToLiteral(tc.arr, 0, false)
 			require.NoError(t, err)
 			require.True(t, proto.Equal(typedNullOf(tc.want), lit), "got %v, want a null of %v", lit, tc.want)
 		})
@@ -185,7 +185,14 @@ func dictNullArray(t *testing.T) arrow.Array {
 type paramsClient struct {
 	sparkbase.SparkClient
 
-	executions []sparkbase.QueryContext
+	executions     []sparkbase.QueryContext
+	version        string
+	versionLookups int
+}
+
+func (c *paramsClient) VendorVersion(context.Context, memory.Allocator) (string, error) {
+	c.versionLookups++
+	return c.version, nil
 }
 
 func (c *paramsClient) ExecuteQuery(_ context.Context, q sparkbase.QueryContext) (array.RecordReader, int64, error) {
@@ -394,13 +401,13 @@ func TestDictionaryColumnsBindAsTheirValues(t *testing.T) {
 
 			st, _ := newParamsStatement(t, "SELECT ?")
 			require.NoError(t, st.Bind(ctx, rec))
-			rows, err := st.positionalRows()
+			rows, err := st.positionalRows(ctx)
 			require.NoError(t, err)
 			require.Len(t, rows, 3)
 
-			value, err := columnToLiteral(tc.values, 0)
+			value, err := columnToLiteral(tc.values, 0, false)
 			require.NoError(t, err)
-			null, err := typedNullLiteral(tc.values.DataType())
+			null, err := typedNullLiteral(tc.values.DataType(), false)
 			require.NoError(t, err)
 			for row, want := range []*connectpb.Expression_Literal{value, null, value} {
 				require.Len(t, rows[row], 1)
@@ -458,6 +465,67 @@ func TestExecuteBindsStreamedRow(t *testing.T) {
 	require.Len(t, client.executions, 2)
 	require.True(t, proto.Equal(longLiteral(9), client.executions[0].PosArgs[0]))
 	require.Empty(t, client.executions[1].PosArgs, "executing consumed the binding")
+}
+
+func TestTimeNanosFollowSparkVersion(t *testing.T) {
+	for version, want := range map[string]bool{
+		"4.3.0":          true,
+		"4.3.0 0123abcd": true,
+		"4.3.0-SNAPSHOT": true,
+		"4.10.1":         true,
+		"5.0.0":          true,
+		"4.2.1":          false,
+		"4.2.1 0123abcd": false,
+		"4.0.5":          false,
+		"3.5.9":          false,
+		"":               false,
+		"unknown":        false,
+	} {
+		require.Equal(t, want, keepsNanosecondTime(version), "version %q", version)
+	}
+
+	nanos := timeArray(t, arrow.FixedWidthTypes.Time64ns, 49531123456789)
+	lit, err := columnToLiteral(nanos, 0, true)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(timeLiteral(49531123456789, 9), lit), "got %v", lit)
+	lit, err = columnToLiteral(nanos, 0, false)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(timeLiteral(49531123456000, 6), lit), "got %v", lit)
+
+	nullNanos := arrayFromJSON(t, arrow.FixedWidthTypes.Time64ns, `[null]`)
+	lit, err = columnToLiteral(nullNanos, 0, true)
+	require.NoError(t, err)
+	precision9 := int32(9)
+	want := &connectpb.DataType{Kind: &connectpb.DataType_Time_{Time: &connectpb.DataType_Time{Precision: &precision9}}}
+	require.True(t, proto.Equal(typedNullOf(want), lit), "got %v", lit)
+}
+
+func TestBoundTimeUsesVendorVersion(t *testing.T) {
+	ctx := context.Background()
+	for version, want := range map[string]*connectpb.Expression_Literal{
+		"4.3.0 0123abcd": timeLiteral(49531123456789, 9),
+		"4.2.1 0123abcd": timeLiteral(49531123456000, 6),
+	} {
+		st, client := newParamsStatement(t, "SELECT ?")
+		client.version = version
+		for range 2 {
+			col := timeArray(t, arrow.FixedWidthTypes.Time64ns, 49531123456789)
+			schema := arrow.NewSchema([]arrow.Field{{Name: "t", Type: col.DataType()}}, nil)
+			rec := array.NewRecordBatch(schema, []arrow.Array{col}, 1)
+			t.Cleanup(rec.Release)
+			require.NoError(t, st.Bind(ctx, rec))
+			rows, err := st.positionalRows(ctx)
+			require.NoError(t, err)
+			require.True(t, proto.Equal(want, rows[0][0]), "version %q: got %v", version, rows[0][0])
+		}
+		require.Equal(t, 1, client.versionLookups, "version %q", version)
+	}
+
+	st, client := newParamsStatement(t, "SELECT ?")
+	require.NoError(t, st.Bind(ctx, int64Batch(t, []string{"a"}, []int64{1})))
+	_, err := st.positionalRows(ctx)
+	require.NoError(t, err)
+	require.Zero(t, client.versionLookups)
 }
 
 func timeArray(t *testing.T, dt arrow.DataType, v int64) arrow.Array {
@@ -809,6 +877,6 @@ func TestTimestampToMicros(t *testing.T) {
 	}
 
 	// The error surfaces when binding a column.
-	_, err := columnToLiteral(timestampArray(t, &arrow.TimestampType{Unit: arrow.Second}, math.MaxInt64), 0)
+	_, err := columnToLiteral(timestampArray(t, &arrow.TimestampType{Unit: arrow.Second}, math.MaxInt64), 0, false)
 	requireAdbcCode(t, err, adbc.StatusInvalidArgument)
 }

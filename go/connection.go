@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/adbc-drivers/driverbase-go/driverbase"
 	"github.com/adbc-drivers/spark/go/internal/sparkbase"
@@ -33,6 +34,11 @@ type connectionImpl struct {
 	client         sparkbase.SparkClient
 	s3BaseEndpoint string
 	s3UsePathStyle bool
+
+	// vendorVersion caches the server version that GetInfo reports, once a
+	// lookup succeeds.
+	vendorVersionMu sync.Mutex
+	vendorVersion   string
 }
 
 func (c *connectionImpl) Init(client sparkbase.SparkClient) error {
@@ -55,12 +61,27 @@ func (c *connectionImpl) Close(ctx context.Context) error {
 	return nil
 }
 
+// getVendorVersion returns the server version that GetInfo reports. The first
+// successful lookup is kept for the connection.
+func (c *connectionImpl) getVendorVersion(ctx context.Context) (string, error) {
+	c.vendorVersionMu.Lock()
+	defer c.vendorVersionMu.Unlock()
+	if c.vendorVersion == "" {
+		version, err := c.client.VendorVersion(ctx, c.Alloc)
+		if err != nil {
+			return "", err
+		}
+		c.vendorVersion = version
+	}
+	return c.vendorVersion, nil
+}
+
 func (c *connectionImpl) PrepareDriverInfo(ctx context.Context, infoCodes []adbc.InfoCode) error {
 	if c.client == nil {
 		return errConnectionClosed
 	}
 	backendName := c.client.BackendName()
-	if version, err := c.client.VendorVersion(ctx, c.Alloc); err == nil && version != "" {
+	if version, err := c.getVendorVersion(ctx); err == nil && version != "" {
 		fullVersion := fmt.Sprintf("%s (%s)", version, backendName)
 		if err := c.DriverInfo.RegisterInfoCode(adbc.InfoVendorVersion, fullVersion); err != nil {
 			return err
