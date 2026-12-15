@@ -301,6 +301,7 @@ class SparkEmr8ConnectQuirks(Spark4ConnectQuirks):
         if context in (
             "TestConnection.test_get_table_schema_catalog",
             "TestConnection.test_get_table_schema_schema",
+            "TestStatement.sample_table",
         ):
             location = model.FromEnv("STAGING_S3_BUCKET", template="s3://{}/emr/")
             default += " LOCATION '"
