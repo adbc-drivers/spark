@@ -75,6 +75,11 @@ type ConnectionOpts struct {
 	DeleteSessionOnClose      bool
 	ValidateServerCertificate bool
 
+	// Microsoft Fabric high-concurrency sessions. FabricSessionTag is only a
+	// hint for which Spark session to join; sharing is not guaranteed.
+	FabricHighConcurrency bool
+	FabricSessionTag      string
+
 	AwsConfig aws.Config
 
 	// Azure options (AuthTypeAzureToken). AzureCredential is one of the
@@ -144,6 +149,7 @@ func azureTokenScope(baseURL, override string) string {
 
 // livyClient handles communication with the Livy REST API
 type livyClient struct {
+	// The Livy session ID, or the Microsoft Fabric high-concurrency session ID.
 	sessionID SessionID
 	catalog   string //nolint:unused
 	schema    string //nolint:unused
@@ -162,6 +168,16 @@ type livyClient struct {
 	deleteSessionOnClose bool
 	azCred               azcore.TokenCredential
 	azTokenScope         string
+
+	// Microsoft Fabric high-concurrency mode (spark.livy.fabric.high_concurrency).
+	fabricHighConcurrency bool
+	// The Fabric sessionTag hint: acquisitions with the same tag may be placed
+	// in the same Spark session, but sharing is not guaranteed.
+	fabricSessionTag string
+	// The Fabric Spark session that hosts this connection's REPL.
+	fabricSparkSessionID string
+	// This connection's REPL ID within the Fabric Spark session.
+	fabricReplID string
 }
 
 // NewClient creates a new SparkClient over Livy client
@@ -185,21 +201,23 @@ func NewClient(ctx context.Context, opts ConnectionOpts, sessionConfig map[strin
 	}
 
 	client := &livyClient{
-		sessionID:            "",
-		sessionConfig:        sessionConfig,
-		baseURL:              opts.BaseURL,
-		httpClient:           httpClient,
-		queryTimeout:         time.Duration(float64(opts.QueryTimeoutSeconds) * float64(time.Second)),
-		heartbeatTimeout:     time.Duration(float64(opts.HeartbeatTimeoutSeconds) * float64(time.Second)),
-		authType:             opts.AuthType,
-		sessionKind:          opts.SessionKind,
-		sessionTtl:           opts.SessionTtl,
-		awsConfig:            opts.AwsConfig,
-		username:             opts.Username,
-		password:             opts.Password,
-		deleteSessionOnClose: opts.DeleteSessionOnClose,
-		azCred:               azCred,
-		azTokenScope:         azureTokenScope(opts.BaseURL, opts.AzureTokenScope),
+		sessionID:             "",
+		sessionConfig:         sessionConfig,
+		baseURL:               opts.BaseURL,
+		httpClient:            httpClient,
+		queryTimeout:          time.Duration(float64(opts.QueryTimeoutSeconds) * float64(time.Second)),
+		heartbeatTimeout:      time.Duration(float64(opts.HeartbeatTimeoutSeconds) * float64(time.Second)),
+		authType:              opts.AuthType,
+		sessionKind:           opts.SessionKind,
+		sessionTtl:            opts.SessionTtl,
+		awsConfig:             opts.AwsConfig,
+		username:              opts.Username,
+		password:              opts.Password,
+		deleteSessionOnClose:  opts.DeleteSessionOnClose,
+		azCred:                azCred,
+		azTokenScope:          azureTokenScope(opts.BaseURL, opts.AzureTokenScope),
+		fabricHighConcurrency: opts.FabricHighConcurrency,
+		fabricSessionTag:      opts.FabricSessionTag,
 	}
 
 	err := client.openSession(ctx, opts.ExistingSessionId)
@@ -325,7 +343,7 @@ func (c *livyClient) openSession(ctx context.Context, existingSessionId *string)
 		c.sessionID = SessionID(*existingSessionId)
 		// Wait for session to be ready (TODO: configurable timeout)
 		timeout := time.Duration(5 * 60 * float64(time.Second))
-		if err := c.WaitForSessionReady(ctx, timeout); err != nil {
+		if err := c.waitForReady(ctx, timeout); err != nil {
 			// TODO: try to list existing sessions?
 			return adbc.Error{
 				Code: adbc.StatusIO,
@@ -388,8 +406,12 @@ func (c *livyClient) openSession(ctx context.Context, existingSessionId *string)
 
 	// Wait for session to be ready (TODO: configurable timeout)
 	timeout := time.Duration(5 * 60 * float64(time.Second))
-	if err := c.WaitForSessionReady(ctx, timeout); err != nil {
-		_ = c.DeleteSession(ctx)
+	if err := c.waitForReady(ctx, timeout); err != nil {
+		// ctx may be the reason we failed; clean up with a fresh, bounded context
+		// so the session/REPL is still released.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_ = c.DeleteSession(cleanupCtx)
 		return adbc.Error{
 			Code: adbc.StatusIO,
 			Msg:  fmt.Sprintf("session failed to start: %v", err),
@@ -399,8 +421,18 @@ func (c *livyClient) openSession(ctx context.Context, existingSessionId *string)
 	return nil
 }
 
-// CreateSession creates a new Livy session
+// CreateSession creates a new Livy session, or, in Microsoft Fabric
+// high-concurrency mode, acquires a REPL and returns its high-concurrency
+// session ID.
 func (c *livyClient) CreateSession(ctx context.Context, req CreateSessionRequest) (*Session, error) {
+	if c.fabricHighConcurrency {
+		id, err := c.acquireFabricHighConcurrencySession(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		return &Session{ID: id}, nil
+	}
+
 	data, err := json.Marshal(req)
 	if err != nil {
 		return nil, adbc.Error{
@@ -470,7 +502,7 @@ func (c *livyClient) GetSession(ctx context.Context, sessionID SessionID) (*Sess
 
 // DeleteSession deletes a session
 func (c *livyClient) DeleteSession(ctx context.Context) error {
-	path := fmt.Sprintf("/sessions/%s", url.PathEscape(string(c.sessionID)))
+	path := c.sessionPath()
 	resp, err := c.doRequest(ctx, "DELETE", path, nil)
 	if err != nil {
 		return err
@@ -478,7 +510,7 @@ func (c *livyClient) DeleteSession(ctx context.Context) error {
 	// TODO: don't swallow error
 	defer resp.Body.Close() //nolint:errcheck
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("failed to delete session: status=%d, body=%s", resp.StatusCode, string(body))
 	}
@@ -490,7 +522,7 @@ func (c *livyClient) DeleteSession(ctx context.Context) error {
 
 func (c *livyClient) Close(ctx context.Context) error {
 	if c.deleteSessionOnClose {
-		path := fmt.Sprintf("/sessions/%s", url.PathEscape(string(c.sessionID)))
+		path := c.sessionPath()
 		resp, err := c.doRequest(ctx, "DELETE", path, nil)
 		if err != nil {
 			return err
@@ -498,13 +530,38 @@ func (c *livyClient) Close(ctx context.Context) error {
 		// TODO: don't swallow error
 		defer resp.Body.Close() //nolint:errcheck
 
-		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusNoContent {
 			body, _ := io.ReadAll(resp.Body)
 			return fmt.Errorf("failed to delete session: status=%d, body=%s", resp.StatusCode, string(body))
 		}
 	}
 
 	return nil
+}
+
+// sessionPath is the session (or high-concurrency session) to get or delete.
+func (c *livyClient) sessionPath() string {
+	if c.fabricHighConcurrency {
+		return highConcurrencySessionPath(c.sessionID)
+	}
+	return fmt.Sprintf("/sessions/%s", url.PathEscape(string(c.sessionID)))
+}
+
+// statementsPath is the path statements are submitted to.
+func (c *livyClient) statementsPath() string {
+	if c.fabricHighConcurrency {
+		return fmt.Sprintf("/highConcurrencySessions/%s/repls/%s/statements",
+			url.PathEscape(c.fabricSparkSessionID), url.PathEscape(c.fabricReplID))
+	}
+	return fmt.Sprintf("/sessions/%s/statements", url.PathEscape(string(c.sessionID)))
+}
+
+// waitForReady waits until the session (or REPL) can run statements.
+func (c *livyClient) waitForReady(ctx context.Context, timeout time.Duration) error {
+	if c.fabricHighConcurrency {
+		return c.waitForFabricHighConcurrencySessionReady(ctx, timeout)
+	}
+	return c.WaitForSessionReady(ctx, timeout)
 }
 
 // WaitForSessionReady waits for the session to be in idle state
@@ -549,7 +606,7 @@ func (c *livyClient) CreateStatement(ctx context.Context, req CreateStatementReq
 		return nil, fmt.Errorf("failed to marshal statement request: %w", err)
 	}
 
-	path := fmt.Sprintf("/sessions/%s/statements", url.PathEscape(string(c.sessionID)))
+	path := c.statementsPath()
 	resp, err := c.doRequest(ctx, "POST", path, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -573,8 +630,8 @@ func (c *livyClient) CreateStatement(ctx context.Context, req CreateStatementReq
 }
 
 // GetStatement retrieves statement information
-func (c *livyClient) GetStatement(ctx context.Context, sessionID SessionID, statementID int) (*Statement, error) {
-	path := fmt.Sprintf("/sessions/%s/statements/%d", url.PathEscape(string(sessionID)), statementID)
+func (c *livyClient) GetStatement(ctx context.Context, statementID int) (*Statement, error) {
+	path := fmt.Sprintf("%s/%d", c.statementsPath(), statementID)
 	resp, err := c.doRequest(ctx, "GET", path, nil)
 	if err != nil {
 		return nil, err
@@ -612,7 +669,7 @@ func (c *livyClient) WaitForStatementComplete(ctx context.Context, statementID i
 				return nil, fmt.Errorf("timeout waiting for statement to complete")
 			}
 
-			stmt, err := c.GetStatement(ctx, c.sessionID, statementID)
+			stmt, err := c.GetStatement(ctx, statementID)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get statement status: %w", err)
 			}
