@@ -19,3 +19,21 @@ CREATE TABLE test_timestamptz (
     res TIMESTAMP,
     res2 TIMESTAMP
 ) USING parquet LOCATION 's3://{bucket}/emr/type/bind/{uuid}';
+
+// part: expected_schema
+
+{
+    "format": "+s",
+    "children": [
+        {
+            "name": "res",
+            "format": "tsu:GMT",
+            "flags": ["nullable"]
+        },
+        {
+            "name": "res2",
+            "format": "tsu:GMT",
+            "flags": ["nullable"]
+        }
+    ]
+}
