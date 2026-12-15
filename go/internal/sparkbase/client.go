@@ -340,7 +340,12 @@ func listTablesExtended(c SparkClient, ctx context.Context, catalog string, sche
 
 	query := "SHOW TABLE EXTENDED IN " + QuoteIdentifier(catalog) + "." + QuoteIdentifier(schema) + like
 	tables, err := listTablesByQuery(c, ctx, query, pattern)
-	if isV2ShowTableExtendedError(err) {
+	if isMissingTableError(err) {
+		// A table can disappear while Spark reads its metadata. Retry once
+		// to preserve table types before falling back to SHOW TABLES.
+		tables, err = listTablesByQuery(c, ctx, query, pattern)
+	}
+	if isMissingTableError(err) || isV2ShowTableExtendedError(err) {
 		// Spark 3.5 rejects SHOW TABLE EXTENDED on a V2 catalog, such as an
 		// Iceberg catalog. SHOW TABLES still lists it. Its rows have no Type:
 		// line, so its tables are TABLE, and temporary views are VIEW.
@@ -348,6 +353,11 @@ func listTablesExtended(c SparkClient, ctx context.Context, catalog string, sche
 		return listTablesByQuery(c, ctx, query, pattern)
 	}
 	return tables, err
+}
+
+func isMissingTableError(err error) bool {
+	adbcErr, ok := errors.AsType[adbc.Error](err)
+	return ok && string(adbcErr.SqlState[:]) == "42P01"
 }
 
 // v2ShowTableExtendedMsg is the message of the error Spark 3.5 raises for SHOW

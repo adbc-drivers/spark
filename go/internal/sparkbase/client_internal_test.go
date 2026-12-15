@@ -17,8 +17,10 @@ package sparkbase
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/apache/arrow-adbc/go/adbc"
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -73,6 +75,80 @@ func TestMetadataQueriesReturnStreamErrors(t *testing.T) {
 			result, err := tc.call(brokenStreamClient{batches: tc.batches, err: streamErr})
 			require.ErrorIs(t, err, streamErr)
 			require.Empty(t, result)
+		})
+	}
+}
+
+type tableListingClient struct {
+	SparkClient
+
+	queries       []string
+	failures      []error
+	streamFailure bool
+}
+
+func (c *tableListingClient) ExecuteQuery(_ context.Context, q QueryContext) (array.RecordReader, int64, error) {
+	i := len(c.queries)
+	c.queries = append(c.queries, q.Query)
+	var err error
+	if i < len(c.failures) {
+		err = c.failures[i]
+		if !c.streamFailure {
+			return nil, -1, err
+		}
+	}
+	extended := strings.HasPrefix(q.Query, "SHOW TABLE EXTENDED")
+	fields := []arrow.Field{{Name: "tableName", Type: arrow.BinaryTypes.String}}
+	if extended {
+		fields = append(fields, arrow.Field{Name: "information", Type: arrow.BinaryTypes.String})
+	}
+	schema := arrow.NewSchema(fields, nil)
+	return array.ReaderFromIter(schema, func(yield func(arrow.RecordBatch, error) bool) {
+		b := array.NewRecordBuilder(q.Mem, schema)
+		defer b.Release()
+		b.Field(0).(*array.StringBuilder).Append("target")
+		if extended {
+			b.Field(1).(*array.StringBuilder).Append("Type: MANAGED")
+		}
+		if yield(b.NewRecordBatch(), nil) && err != nil {
+			yield(nil, err)
+		}
+	}), -1, nil
+}
+
+func TestListTablesExtendedRetry(t *testing.T) {
+	missing := adbc.Error{Code: adbc.StatusNotFound, SqlState: [5]byte{'4', '2', 'P', '0', '1'}}
+	other := adbc.Error{Code: adbc.StatusNotFound, SqlState: [5]byte{'4', '2', '7', '0', '4'}}
+	v2 := errors.New(v2ShowTableExtendedMsg)
+	const extended = "SHOW TABLE EXTENDED IN `c`.`s` LIKE 'tar*'"
+	const fallback = "SHOW TABLES IN `c`.`s` LIKE 'tar*'"
+	for _, tc := range []struct {
+		name     string
+		failures []error
+		stream   bool
+		queries  []string
+		wantType string
+		wantErr  error
+	}{
+		{"retry", []error{missing}, false, []string{extended, extended}, "MANAGED", nil},
+		{"partial stream", []error{missing}, true, []string{extended, extended}, "MANAGED", nil},
+		{"fallback", []error{missing, missing}, false, []string{extended, extended, fallback}, "TABLE", nil},
+		{"retry error", []error{missing, other}, false, []string{extended, extended}, "", other},
+		{"v2", []error{v2}, false, []string{extended, fallback}, "TABLE", nil},
+		{"v2 on retry", []error{missing, v2}, false, []string{extended, extended, fallback}, "TABLE", nil},
+		{"fallback error", []error{missing, missing, missing}, false, []string{extended, extended, fallback}, "", missing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &tableListingClient{failures: tc.failures, streamFailure: tc.stream}
+			tables, err := listTablesExtended(c, t.Context(), "c", "s", new("tar%"))
+			require.Equal(t, tc.queries, c.queries)
+			if tc.wantErr != nil {
+				require.Equal(t, tc.wantErr, err)
+				require.Empty(t, tables)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []listedTable{{name: "target", tableType: tc.wantType}}, tables)
 		})
 	}
 }
