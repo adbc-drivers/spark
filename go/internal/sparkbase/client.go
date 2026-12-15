@@ -75,12 +75,6 @@ type SparkClient interface {
 	GetOptionInt(ctx context.Context, key string) (int64, bool, error)
 }
 
-// SparkVersionClient is implemented by a client whose server reports its Spark
-// version. Only Spark Connect asks for it, when a bound value depends on it.
-type SparkVersionClient interface {
-	SparkVersion(ctx context.Context) (string, error)
-}
-
 type SparkClientFactory func(context.Context) (SparkClient, error)
 
 var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))

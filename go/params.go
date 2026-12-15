@@ -25,7 +25,6 @@ import (
 	"sync/atomic"
 
 	connectpb "github.com/adbc-drivers/spark/go/internal/generated"
-	"github.com/adbc-drivers/spark/go/internal/sparkbase"
 	"github.com/apache/arrow-adbc/go/adbc"
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -81,7 +80,7 @@ func appendRowLiterals(rows [][]*connectpb.Expression_Literal, rec arrow.RecordB
 }
 
 // sparkVersionPattern matches the major and minor version at the start of a
-// Spark version, such as "4.3.0" or "4.1.4-SNAPSHOT".
+// Spark version, such as "4.3.0 0123abcd", as SELECT version() reports it.
 var sparkVersionPattern = regexp.MustCompile(`^(\d+)\.(\d+)`)
 
 // keepsNanosecondTime reports whether a server with this Spark version keeps the
@@ -117,18 +116,14 @@ func hasTimeColumn(schema *arrow.Schema) bool {
 }
 
 // fullTimeNanos reports whether the bound TIME values keep their nanoseconds.
-// Only a binding with a TIME column asks the server, and the answer is cached
-// per connection. If the lookup fails or the version doesn't parse, the values
-// keep microseconds, as before.
+// Only a binding with a TIME column looks up the server version, the one
+// GetInfo reports, and the connection keeps it. If the lookup fails or the
+// version doesn't parse, the values keep microseconds, as before.
 func (st *statementImpl) fullTimeNanos(ctx context.Context) bool {
 	if !hasTimeColumn(st.params.Schema()) {
 		return false
 	}
-	client, ok := st.cnxn.client.(sparkbase.SparkVersionClient)
-	if !ok {
-		return false
-	}
-	version, err := client.SparkVersion(ctx)
+	version, err := st.cnxn.getVendorVersion(ctx)
 	if err != nil {
 		st.cnxn.Logger.DebugContext(ctx, "[spark] binding TIME values as microseconds; the Spark version lookup failed", "err", err)
 		return false

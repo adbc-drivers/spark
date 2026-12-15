@@ -185,7 +185,14 @@ func dictNullArray(t *testing.T) arrow.Array {
 type paramsClient struct {
 	sparkbase.SparkClient
 
-	executions []sparkbase.QueryContext
+	executions     []sparkbase.QueryContext
+	version        string
+	versionLookups int
+}
+
+func (c *paramsClient) VendorVersion(context.Context, memory.Allocator) (string, error) {
+	c.versionLookups++
+	return c.version, nil
 }
 
 func (c *paramsClient) ExecuteQuery(_ context.Context, q sparkbase.QueryContext) (array.RecordReader, int64, error) {
@@ -463,10 +470,12 @@ func TestExecuteBindsStreamedRow(t *testing.T) {
 func TestTimeNanosFollowSparkVersion(t *testing.T) {
 	for version, want := range map[string]bool{
 		"4.3.0":          true,
+		"4.3.0 0123abcd": true,
 		"4.3.0-SNAPSHOT": true,
 		"4.10.1":         true,
 		"5.0.0":          true,
 		"4.2.1":          false,
+		"4.2.1 0123abcd": false,
 		"4.0.5":          false,
 		"3.5.9":          false,
 		"":               false,
@@ -489,6 +498,34 @@ func TestTimeNanosFollowSparkVersion(t *testing.T) {
 	precision9 := int32(9)
 	want := &connectpb.DataType{Kind: &connectpb.DataType_Time_{Time: &connectpb.DataType_Time{Precision: &precision9}}}
 	require.True(t, proto.Equal(typedNullOf(want), lit), "got %v", lit)
+}
+
+func TestBoundTimeUsesVendorVersion(t *testing.T) {
+	ctx := context.Background()
+	for version, want := range map[string]*connectpb.Expression_Literal{
+		"4.3.0 0123abcd": timeLiteral(49531123456789, 9),
+		"4.2.1 0123abcd": timeLiteral(49531123456000, 6),
+	} {
+		st, client := newParamsStatement(t, "SELECT ?")
+		client.version = version
+		for range 2 {
+			col := timeArray(t, arrow.FixedWidthTypes.Time64ns, 49531123456789)
+			schema := arrow.NewSchema([]arrow.Field{{Name: "t", Type: col.DataType()}}, nil)
+			rec := array.NewRecordBatch(schema, []arrow.Array{col}, 1)
+			t.Cleanup(rec.Release)
+			require.NoError(t, st.Bind(ctx, rec))
+			rows, err := st.positionalRows(ctx)
+			require.NoError(t, err)
+			require.True(t, proto.Equal(want, rows[0][0]), "version %q: got %v", version, rows[0][0])
+		}
+		require.Equal(t, 1, client.versionLookups, "version %q", version)
+	}
+
+	st, client := newParamsStatement(t, "SELECT ?")
+	require.NoError(t, st.Bind(ctx, int64Batch(t, []string{"a"}, []int64{1})))
+	_, err := st.positionalRows(ctx)
+	require.NoError(t, err)
+	require.Zero(t, client.versionLookups)
 }
 
 func timeArray(t *testing.T, dt arrow.DataType, v int64) arrow.Array {
